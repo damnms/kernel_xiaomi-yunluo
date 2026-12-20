@@ -35,6 +35,7 @@ static struct bp_thl_callback_table bpcb_tb_ext[BPCB_MAX_NUM] = { {0} };
 
 
 static struct notifier_block bp_nb;
+static struct work_struct bp_psy_work;
 
 struct bp_thl_priv {
 	int soc_limit;
@@ -248,24 +249,25 @@ int bp_notify_handler(void *unused)
 	return 0;
 }
 
-int bp_psy_event(struct notifier_block *nb, unsigned long event, void *v)
+static void bp_psy_work_handle(struct work_struct *work)
 {
-	struct power_supply *psy = v;
+	struct power_supply *psy;
 	union power_supply_propval val;
 	int ret, uisoc, bat_status;
 
-	if (strcmp(psy->desc->name, "battery") != 0)
-		return NOTIFY_DONE;
+	psy = power_supply_get_by_name("battery");
+	if (!psy)
+		return;
 
 	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_CAPACITY, &val);
 	if (ret)
-		return NOTIFY_DONE;
+		goto out_put;
 
 	uisoc = val.intval;
 
 	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_STATUS, &val);
 	if (ret)
-		return NOTIFY_DONE;
+		goto out_put;
 
 	bat_status = val.intval;
 
@@ -301,6 +303,20 @@ int bp_psy_event(struct notifier_block *nb, unsigned long event, void *v)
 
 	if (bp_notify_flag_ext || bp_notify_flag)
 		wake_up_interruptible(&bp_notify_waiter);
+
+out_put:
+	power_supply_put(psy);
+}
+
+int bp_psy_event(struct notifier_block *nb, unsigned long event, void *v)
+{
+	struct power_supply *psy = v;
+
+	if (strcmp(psy->desc->name, "battery") != 0)
+		return NOTIFY_DONE;
+
+	/* atomic notifier, but reading the battery capacity may sleep */
+	queue_work(system_freezable_wq, &bp_psy_work);
 
 	return NOTIFY_DONE;
 }
@@ -346,6 +362,7 @@ static int bp_thl_probe(struct platform_device *pdev)
 		return PTR_ERR(bp_notify_thread);
 	}
 
+	INIT_WORK(&bp_psy_work, bp_psy_work_handle);
 	bp_nb.notifier_call = bp_psy_event;
 	ret = power_supply_reg_notifier(&bp_nb);
 	if (ret) {
