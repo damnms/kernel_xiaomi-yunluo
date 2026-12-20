@@ -82,6 +82,7 @@ static int g_start_polling = 0;
 static DEFINE_MUTEX(pbm_mutex);
 static struct delayed_work poll_queue;
 static struct notifier_block pbm_nb;
+static struct work_struct psy_work;
 static bool g_pbm_update = false;
 static unsigned int gpu_max_pb = 0;
 static unsigned int gpu_min_pb = 0;
@@ -475,21 +476,34 @@ void pbm_check_and_run_polling(int uisoc, int pbm_stop)
 	}
 }
 
+static void pbm_psy_work_handle(struct work_struct *work)
+{
+	struct power_supply *psy;
+	union power_supply_propval val;
+	int ret;
+
+	psy = power_supply_get_by_name("battery");
+	if (!psy)
+		return;
+
+	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_CAPACITY, &val);
+	power_supply_put(psy);
+	if (ret)
+		return;
+
+	uisoc = val.intval;
+	pbm_check_and_run_polling(uisoc, pbm_ctrl.pbm_stop);
+}
+
 int pbm_psy_event(struct notifier_block *nb, unsigned long event, void *v)
 {
 	struct power_supply *psy = v;
-	union power_supply_propval val;
-	int ret;
 
 	if (strcmp(psy->desc->name, "battery") != 0)
 		return NOTIFY_DONE;
 
-	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_CAPACITY, &val);
-	if (ret)
-		return NOTIFY_DONE;
-
-	uisoc = val.intval;
-	pbm_check_and_run_polling(uisoc, pbm_ctrl.pbm_stop);
+	/* atomic notifier, but reading the battery capacity may sleep */
+	queue_work(system_freezable_wq, &psy_work);
 
 	return NOTIFY_DONE;
 }
@@ -932,12 +946,6 @@ static int pbm_probe(struct platform_device *pdev)
 	mt_pbm_create_procfs();
 
 	pm_notifier(_mt_pbm_pm_callback, 0);
-	pbm_nb.notifier_call = pbm_psy_event;
-	ret = power_supply_reg_notifier(&pbm_nb);
-	if (ret) {
-		pr_notice("pbm power_supply_reg_notifier fail\n");
-		return ret;
-	}
 
 	for_each_kernel_tracepoint(lookup_tracepoints, NULL);
 
@@ -1002,7 +1010,14 @@ static int pbm_probe(struct platform_device *pdev)
 	}
 
 	INIT_DELAYED_WORK(&poll_queue, pbm_thread_handle);
+	INIT_WORK(&psy_work, pbm_psy_work_handle);
 	pbm_ctrl.pbm_drv_done = 1;
+
+	/* register last, the event handler needs everything set up above */
+	pbm_nb.notifier_call = pbm_psy_event;
+	ret = power_supply_reg_notifier(&pbm_nb);
+	if (ret)
+		pr_notice("pbm power_supply_reg_notifier fail\n");
 
 	return ret;
 }
@@ -1011,6 +1026,8 @@ static int pbm_remove(struct platform_device *pdev)
 {
 	struct cpu_pbm_policy *pbm_policy, *pbm_policy_t;
 
+	power_supply_unreg_notifier(&pbm_nb);
+	cancel_work_sync(&psy_work);
 	cancel_delayed_work_sync(&poll_queue);
 	//unlimit CG
 	mtk_cpu_dlpt_unlimit_by_pbm();
