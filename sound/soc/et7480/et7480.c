@@ -879,7 +879,7 @@ static int et7480_probe(struct i2c_client *i2c,
 	}
 
 	pr_info("%s(), setup enable timer", __func__);
-	timer_setup(&et7480_enable_timer, et7480_enable_switch_handler, (unsigned long)et_priv);
+	timer_setup(&et7480_enable_timer, et7480_enable_switch_handler, 0);
 
 	et7480_delay_init_workqueue = create_singlethread_workqueue("delayInitQueue");
 	INIT_WORK(&et7480_delay_init_work, et7480_delay_init_work_callback);
