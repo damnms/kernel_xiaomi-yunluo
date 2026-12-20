@@ -432,7 +432,14 @@ static const struct proc_ops earasys_fops = {
 void rs_index_init(struct mtk_blocktag *btag,
 	struct proc_dir_entry *parent)
 {
+	static struct proc_dir_entry *dindex;
 	int ret = 0;
+
+	/* shared by all storage hosts, the first one creates it */
+	if (dindex) {
+		btag->dentry.dindex = dindex;
+		return;
+	}
 
 	INIT_LIST_HEAD(&(io_stat_list));
 
@@ -448,6 +455,7 @@ void rs_index_init(struct mtk_blocktag *btag,
 				ret);
 		ret = -ENOMEM;
 	}
+	dindex = btag->dentry.dindex;
 
 	return;
 }
